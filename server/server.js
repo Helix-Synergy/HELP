@@ -12,18 +12,23 @@ const rateLimit = require('express-rate-limit');
 dotenv.config();
 
 const app = express();
+app.set('trust proxy', 1);
 
 // Middleware
 app.use(express.json());
-const allowedOrigins = [
+const allowedOrigins = new Set([
   'http://localhost:5173',
   'http://localhost:5174',
   'https://help.octacrestcorporate.org',
-  'https://help-od4c.onrender.com'
-];
+  'https://help-od4c.onrender.com',
+  ...(process.env.ALLOWED_ORIGINS || '').split(',').map((origin) => origin.trim()).filter(Boolean)
+]);
 
 app.use(cors({
-  origin: true,
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.has(origin)) return callback(null, true);
+    return callback(new Error('Origin is not allowed by CORS'));
+  },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin']
@@ -69,10 +74,25 @@ app.use('/uploads', (req, res, next) => {
   next();
 }, express.static(path.join(__dirname, 'uploads')));
 
-// Database connection
-mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/hems')
-  .then(() => console.log('MongoDB connected successfully'))
-  .catch(err => console.error('MongoDB connection error:', err));
+// Database connection is a startup prerequisite; never fall back to a local database in production.
+async function startServer() {
+  try {
+    if (!process.env.MONGO_URI) throw new Error('MONGO_URI is not configured');
+    if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
+      throw new Error('JWT_SECRET must be configured with at least 32 characters');
+    }
+    await mongoose.connect(process.env.MONGO_URI);
+    console.log('MongoDB connected successfully');
+
+    const PORT = Number(process.env.PORT) || 5000;
+    app.listen(PORT, () => {
+      console.log(`Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
+    });
+  } catch (err) {
+    console.error('Startup failed:', err.message);
+    process.exit(1);
+  }
+}
 
 const errorHandler = require('./middleware/error');
 
@@ -101,21 +121,7 @@ app.get('/', (req, res) => {
   res.send('HEMS API is running... v2 (CORS Debug)');
 });
 
-// Deployment Debug Route
-app.get('/api/v1/debug', (req, res) => {
-  res.json({
-    status: 'online',
-    version: '2.0.1',
-    timestamp: new Date().toISOString(),
-    env: process.env.NODE_ENV,
-    allowedOrigins
-  });
-});
-
 // Global error handler
 app.use(errorHandler);
 
-const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => {
-  console.log(`Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
-});
+startServer();
