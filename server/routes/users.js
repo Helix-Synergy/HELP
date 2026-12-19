@@ -92,13 +92,6 @@ router.delete('/:id/avatar', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANA
 router.put('/me', protect, async (req, res, next) => {
     try {
         // We allow all onboarding-related fields to be updated by the user
-        const targetFilter = { _id: req.params.id };
-        if (req.user.role === 'MANAGER') targetFilter.managerId = req.user.id;
-        const target = await User.findOne(targetFilter).select('role');
-        if (!target) return res.status(404).json({ success: false, error: 'User not found' });
-        if (target.role === 'SUPER_ADMIN' && req.user.role !== 'SUPER_ADMIN') {
-            return res.status(403).json({ success: false, error: 'Only a Super Admin may modify a Super Admin account' });
-        }
         const fieldsToUpdate = {
             firstName: req.body.firstName,
             lastName: req.body.lastName,
@@ -228,6 +221,13 @@ router.get('/:id', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANAGER'), asy
 // @access  Private/HR_ADMIN/SUPER_ADMIN/MANAGER
 router.put('/:id', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANAGER'), async (req, res, next) => {
     try {
+        const targetFilter = { _id: req.params.id };
+        if (req.user.role === 'MANAGER') targetFilter.managerId = req.user.id;
+        const target = await User.findOne(targetFilter).select('role');
+        if (!target) return res.status(404).json({ success: false, error: 'User not found' });
+        if (target.role === 'SUPER_ADMIN' && req.user.role !== 'SUPER_ADMIN') {
+            return res.status(403).json({ success: false, error: 'Only a Super Admin may modify a Super Admin account' });
+        }
         const fieldsToUpdate = {
             firstName: req.body.firstName,
             lastName: req.body.lastName,
