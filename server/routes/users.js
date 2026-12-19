@@ -92,6 +92,13 @@ router.delete('/:id/avatar', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANA
 router.put('/me', protect, async (req, res, next) => {
     try {
         // We allow all onboarding-related fields to be updated by the user
+        const targetFilter = { _id: req.params.id };
+        if (req.user.role === 'MANAGER') targetFilter.managerId = req.user.id;
+        const target = await User.findOne(targetFilter).select('role');
+        if (!target) return res.status(404).json({ success: false, error: 'User not found' });
+        if (target.role === 'SUPER_ADMIN' && req.user.role !== 'SUPER_ADMIN') {
+            return res.status(403).json({ success: false, error: 'Only a Super Admin may modify a Super Admin account' });
+        }
         const fieldsToUpdate = {
             firstName: req.body.firstName,
             lastName: req.body.lastName,
@@ -129,9 +136,10 @@ router.put('/me', protect, async (req, res, next) => {
 // @desc    Get all users (employees)
 // @route   GET /api/v1/users
 // @access  Private/HR_ADMIN/SUPER_ADMIN/MANAGER/EMPLOYEE
-router.get('/', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANAGER', 'EMPLOYEE'), async (req, res, next) => {
+router.get('/', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANAGER'), async (req, res, next) => {
     try {
-        const users = await User.find().select('-password');
+        const filter = req.user.role === 'MANAGER' ? { managerId: req.user.id } : {};
+        const users = await User.find(filter).select('employeeId firstName lastName email role designation status managerId onboardingStatus profilePicture workMode performanceFactor joiningDate');
         res.status(200).json({ success: true, count: users.length, data: users });
     } catch (error) {
         next(error);
@@ -143,12 +151,21 @@ router.get('/', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANAGER', 'EMPLOY
 // @access  Private/HR_ADMIN/SUPER_ADMIN/MANAGER
 router.post('/', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANAGER'), async (req, res, next) => {
     try {
-        const { firstName, lastName, email, password, role } = req.body;
-
-        if (!firstName || !lastName || !email || !password) {
-            return res.status(400).json({ success: false, error: 'Please provide name, email and password' });
+        const { firstName, lastName, role } = req.body || {};
+        const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+        const password = req.body?.password;
+        const requestedRole = role || 'EMPLOYEE';
+        if (typeof firstName !== 'string' || !firstName.trim() || typeof lastName !== 'string' || !lastName.trim() ||
+            !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || typeof password !== 'string' ||
+            password.length < 12 || password.length > 128) {
+            return res.status(400).json({ success: false, error: 'Provide valid names, email and a password of 12–128 characters' });
         }
-
+        const permittedRole = req.user.role === 'SUPER_ADMIN' ||
+            (req.user.role === 'HR_ADMIN' && requestedRole !== 'SUPER_ADMIN') ||
+            (req.user.role === 'MANAGER' && requestedRole === 'EMPLOYEE');
+        if (!['SUPER_ADMIN', 'HR_ADMIN', 'MANAGER', 'EMPLOYEE', 'FINANCE'].includes(requestedRole) || !permittedRole) {
+            return res.status(403).json({ success: false, error: 'You are not permitted to create this role' });
+        }
         const userExists = await User.findOne({ email });
         if (userExists) {
             return res.status(400).json({ success: false, error: 'User with this email already exists' });
@@ -172,7 +189,8 @@ router.post('/', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANAGER'), async
             lastName,
             email,
             password,
-            role: role || 'EMPLOYEE',
+            role: requestedRole,
+            managerId: req.user.role === 'MANAGER' ? req.user.id : (req.body.managerId || undefined),
             status: 'ACTIVE',
             onboardingStatus: 'NOT_JOINED',
             workMode: req.body.workMode || 'WFO',
@@ -193,7 +211,9 @@ router.post('/', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANAGER'), async
 // @access  Private/HR_ADMIN/SUPER_ADMIN/MANAGER
 router.get('/:id', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANAGER'), async (req, res, next) => {
     try {
-        const user = await User.findById(req.params.id).select('-password');
+        const filter = { _id: req.params.id };
+        if (req.user.role === 'MANAGER') filter.managerId = req.user.id;
+        const user = await User.findOne(filter).select('employeeId firstName lastName email role designation status managerId onboardingStatus profilePicture workMode performanceFactor joiningDate');
         if (!user) {
             return res.status(404).json({ success: false, error: 'User not found' });
         }
@@ -235,8 +255,15 @@ router.put('/:id', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANAGER'), asy
 
         // Clean up undefined fields
         Object.keys(fieldsToUpdate).forEach(key => fieldsToUpdate[key] === undefined && delete fieldsToUpdate[key]);
-
-        const user = await User.findByIdAndUpdate(req.params.id, fieldsToUpdate, {
+        if (req.user.role === 'MANAGER') {
+            const allowed = new Set(['firstName', 'lastName', 'designation', 'workMode', 'performanceFactor']);
+            if (Object.keys(fieldsToUpdate).some((key) => !allowed.has(key))) {
+                return res.status(403).json({ success: false, error: 'Managers cannot change roles, access, payroll or employment-status fields' });
+            }
+        } else if (req.user.role === 'HR_ADMIN' && fieldsToUpdate.role === 'SUPER_ADMIN') {
+            return res.status(403).json({ success: false, error: 'Only a Super Admin may grant the Super Admin role' });
+        }
+        const user = await User.findOneAndUpdate(targetFilter, fieldsToUpdate, {
             new: true,
             runValidators: true
         });
@@ -262,7 +289,7 @@ router.put('/:id', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANAGER'), asy
 router.delete('/:id', protect, authorize('SUPER_ADMIN', 'HR_ADMIN'), async (req, res, next) => {
     try {
         const user = await User.findById(req.params.id);
-        if (!user) {
+        if (!user || (req.user.role === 'HR_ADMIN' && user.role === 'SUPER_ADMIN')) {
             return res.status(404).json({ success: false, error: 'User not found' });
         }
         await user.deleteOne();
@@ -282,10 +309,12 @@ router.put('/:id/reset-password', protect, authorize('SUPER_ADMIN', 'HR_ADMIN'),
             return res.status(404).json({ success: false, error: 'User not found' });
         }
         
-        if (!req.body.password) {
-            return res.status(400).json({ success: false, error: 'Please provide a new password' });
+        if (req.user.role === 'HR_ADMIN' && user.role === 'SUPER_ADMIN') {
+            return res.status(403).json({ success: false, error: 'Only a Super Admin may reset a Super Admin password' });
         }
-
+        if (typeof req.body?.password !== 'string' || req.body.password.length < 12 || req.body.password.length > 128) {
+            return res.status(400).json({ success: false, error: 'Password must be 12–128 characters' });
+        }
         user.password = req.body.password;
         await user.save();
 
