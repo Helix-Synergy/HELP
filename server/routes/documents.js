@@ -6,7 +6,7 @@ const router = express.Router();
 
 router.use(protect);
 router.post('/', upload.single('file'), uploadDocument);
-router.get('/all', authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANAGER'), getAllDocuments);
+router.get('/all', authorize('SUPER_ADMIN', 'HR_ADMIN'), getAllDocuments);
 router.get('/:userId', getUserDocuments);
 router.delete('/:id', deleteDocument);
 
