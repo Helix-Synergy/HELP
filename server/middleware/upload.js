@@ -27,9 +27,23 @@ const storage = new CloudinaryStorage({
   }
 });
 
+const allowedFiles = new Map([
+  ['.pdf', new Set(['application/pdf'])],
+  ['.jpg', new Set(['image/jpeg'])],
+  ['.jpeg', new Set(['image/jpeg'])],
+  ['.png', new Set(['image/png'])],
+  ['.webp', new Set(['image/webp'])]
+]);
+
 const upload = multer({
-  storage: storage,
-  limits: { fileSize: 10 * 1024 * 1024 } // 10MB Limit
+  storage,
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => {
+    const extension = path.extname(file.originalname || '').toLowerCase();
+    const allowedMimeTypes = allowedFiles.get(extension);
+    if (allowedMimeTypes && allowedMimeTypes.has(file.mimetype)) return cb(null, true);
+    return cb(new Error('Only PDF, JPEG, PNG and WebP files are allowed'));
+  }
 });
 
 module.exports = upload;
