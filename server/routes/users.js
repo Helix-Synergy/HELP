@@ -149,7 +149,7 @@ router.post('/', protect, authorize('SUPER_ADMIN', 'HR_ADMIN', 'MANAGER'), async
         const password = req.body?.password;
         const requestedRole = role || 'EMPLOYEE';
         if (typeof firstName !== 'string' || !firstName.trim() || typeof lastName !== 'string' || !lastName.trim() ||
-            !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || typeof password !== 'string' ||
+            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || typeof password !== 'string' ||
             password.length < 12 || password.length > 128) {
             return res.status(400).json({ success: false, error: 'Provide valid names, email and a password of 12–128 characters' });
         }
