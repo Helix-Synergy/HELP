@@ -2,6 +2,7 @@ const ErrorResponse = require('../utils/errorResponse');
 const asyncHandler = require('../middleware/async');
 const Document = require('../models/Document');
 const cloudinary = require('cloudinary').v2;
+const mongoose = require('mongoose');
 
 // @desc    Upload document
 // @route   POST /api/v1/documents
@@ -32,8 +33,13 @@ exports.uploadDocument = asyncHandler(async (req, res, next) => {
 // @route   GET /api/v1/documents/:userId
 // @access  Private
 exports.getUserDocuments = asyncHandler(async (req, res, next) => {
-    if (req.params.userId.toString() !== req.user.id.toString() && req.user.role === 'EMPLOYEE') {
-        return next(new ErrorResponse(`Not authorized to access these documents`, 403));
+    if (!mongoose.isValidObjectId(req.params.userId)) {
+        return next(new ErrorResponse('Invalid user id', 400));
+    }
+    const isSelf = req.params.userId.toString() === req.user.id.toString();
+    const canViewOthers = ['SUPER_ADMIN', 'HR_ADMIN'].includes(req.user.role);
+    if (!isSelf && !canViewOthers) {
+        return next(new ErrorResponse('Not authorized to access these documents', 403));
     }
 
     const docs = await Document.find({ user: req.params.userId }).sort('-createdAt');
@@ -61,8 +67,10 @@ exports.deleteDocument = asyncHandler(async (req, res, next) => {
         return next(new ErrorResponse(`Document not found with id of ${req.params.id}`, 404));
     }
 
-    if (doc.user.toString() !== req.user.id && req.user.role === 'EMPLOYEE') {
-        return next(new ErrorResponse(`Not authorized to delete this document`, 403));
+    const isOwner = doc.user.toString() === req.user.id.toString();
+    const canDeleteOthers = ['SUPER_ADMIN', 'HR_ADMIN'].includes(req.user.role);
+    if (!isOwner && !canDeleteOthers) {
+        return next(new ErrorResponse('Not authorized to delete this document', 403));
     }
 
     // (Optional) Attempt to delete from Cloudinary if publicId exists
