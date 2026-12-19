@@ -100,7 +100,7 @@ router.post('/setup', async (req, res, next) => {
         const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
         if (typeof firstName !== 'string' || firstName.trim().length < 1 ||
             typeof lastName !== 'string' || lastName.trim().length < 1 ||
-            !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(normalizedEmail) ||
+            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) ||
             typeof password !== 'string' || password.length < 12 || password.length > 128) {
             return res.status(400).json({ success: false, message: 'Provide a valid name, email, and password of 12–128 characters.' });
         }
