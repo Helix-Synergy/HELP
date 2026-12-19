@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const crypto = require('crypto');
 
 // Helper to send token response
 const sendTokenResponse = (user, statusCode, res) => {
@@ -13,6 +14,8 @@ const sendTokenResponse = (user, statusCode, res) => {
     const options = {
         expires: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
         httpOnly: true,
+        sameSite: 'lax',
+        path: '/',
     };
 
     if (process.env.NODE_ENV === 'production') {
@@ -50,7 +53,8 @@ router.post('/login', async (req, res, next) => {
             return res.status(400).json({ success: false, message: 'Please provide an email and password' });
         }
 
-        const user = await User.findOne({ email }).select('+password');
+        const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+        const user = await User.findOne({ email: normalizedEmail }).select('+password');
 
         if (!user) {
             return res.status(401).json({ success: false, message: 'Invalid credentials' });
@@ -78,73 +82,73 @@ router.post('/login', async (req, res, next) => {
 // @access  Public
 router.post('/setup', async (req, res, next) => {
     try {
-        const adminExists = await User.findOne({ role: 'SUPER_ADMIN' });
-        if (adminExists) {
-            return res.status(400).json({ success: false, message: 'Setup already completed. Super Admin exists.' });
+        const expected = process.env.INITIAL_ADMIN_SETUP_TOKEN || '';
+        const supplied = req.get('x-initial-admin-token') || '';
+        const a = Buffer.from(expected);
+        const b = Buffer.from(supplied);
+        if (!expected) return res.status(503).json({ success: false, message: 'Initial admin setup is disabled' });
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+            return res.status(401).json({ success: false, message: 'Unauthorized' });
         }
 
-        const { firstName, lastName, email, password } = req.body;
+        const adminExists = await User.exists({ role: 'SUPER_ADMIN' });
+        if (adminExists) {
+            return res.status(409).json({ success: false, message: 'Setup already completed. Super Admin exists.' });
+        }
 
-        // Generate standard employee ID for the first user
+        const { firstName, lastName, email, password } = req.body || {};
+        const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+        if (typeof firstName !== 'string' || firstName.trim().length < 1 ||
+            typeof lastName !== 'string' || lastName.trim().length < 1 ||
+            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) ||
+            typeof password !== 'string' || password.length < 12 || password.length > 128) {
+            return res.status(400).json({ success: false, message: 'Provide a valid name, email, and password of 12–128 characters.' });
+        }
+
         const user = await User.create({
             employeeId: 'HEMS-0001',
-            firstName,
-            lastName,
-            email,
+            firstName: firstName.trim(),
+            lastName: lastName.trim(),
+            email: normalizedEmail,
             password,
             role: 'SUPER_ADMIN'
         });
 
-        sendTokenResponse(user, 201, res);
+        return sendTokenResponse(user, 201, res);
     } catch (error) {
         next(error);
     }
 });
-
-const crypto = require('crypto');
-const sendEmail = require('../utils/sendEmail');
-
 // @desc    Forgot password
 // @route   POST /api/v1/auth/forgotpassword
 // @access  Public
 router.post('/forgotpassword', async (req, res, next) => {
     try {
-        const user = await User.findOne({ email: req.body.email });
+        const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+        if (!email) return res.status(400).json({ success: false, message: 'Please provide an email address' });
+        const user = await User.findOne({ email });
 
-        if (!user) {
-            return res.status(404).json({ success: false, message: 'There is no user with that email' });
-        }
-
-        // Get reset token
-        const resetToken = user.getResetPasswordToken();
-
-        await user.save({ validateBeforeSave: false });
-
-        // Create reset url
-        const resetUrl = `${process.env.CLIENT_URL || 'http://localhost:5173'}/reset-password/${resetToken}`;
-
-        const message = `You are receiving this email because you (or someone else) has requested the reset of a password. Please click the link below to reset your password:\n\n ${resetUrl}\n\nIf you did not request this, please ignore this email. This link will expire in 10 minutes.`;
-
-        try {
-            await sendEmail({
-                email: user.email,
-                subject: 'Password reset token',
-                message
-            });
-
-            res.status(200).json({ success: true, data: 'Email sent successfully. Please check your inbox.' });
-        } catch (err) {
-            user.resetPasswordToken = undefined;
-            user.resetPasswordExpire = undefined;
+        if (user) {
+            const resetToken = user.getResetPasswordToken();
             await user.save({ validateBeforeSave: false });
-
-            return res.status(500).json({ success: false, message: 'Email could not be sent' });
+            const resetUrl = `${process.env.CLIENT_URL || 'http://localhost:5173'}/reset-password/${resetToken}`;
+            const message = `You are receiving this email because a password reset was requested. Use this link to reset your password:\n\n ${resetUrl}\n\nIf you did not request this, ignore this email. The link expires in 10 minutes.`;
+            try {
+                await sendEmail({ email: user.email, subject: 'Password reset token', message });
+            } catch (err) {
+                user.resetPasswordToken = undefined;
+                user.resetPasswordExpire = undefined;
+                await user.save({ validateBeforeSave: false });
+                console.error('Password reset email failed:', err.message);
+            }
         }
+
+        // Same response for existing and unknown emails to prevent account enumeration.
+        return res.status(200).json({ success: true, message: 'If the account exists, a password reset email has been sent.' });
     } catch (error) {
         next(error);
     }
 });
-
 // @desc    Reset password
 // @route   PUT /api/v1/auth/resetpassword/:resettoken
 // @access  Public
@@ -165,8 +169,12 @@ router.put('/resetpassword/:resettoken', async (req, res, next) => {
             return res.status(400).json({ success: false, message: 'Invalid token' });
         }
 
-        // Set new password
-        user.password = req.body.password;
+        // Enforce a strong password before saving the new credential.
+        const newPassword = req.body?.password;
+        if (typeof newPassword !== 'string' || newPassword.length < 12 || newPassword.length > 128) {
+            return res.status(400).json({ success: false, message: 'Password must be 12–128 characters' });
+        }
+        user.password = newPassword;
         user.resetPasswordToken = undefined;
         user.resetPasswordExpire = undefined;
         await user.save();
